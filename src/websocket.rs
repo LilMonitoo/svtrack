@@ -64,7 +64,8 @@ pub async fn run_session(port: u16, basic_auth: String, output: &mut Sender<Mess
         return; 
     }
 
-    const URI_PREFIX: &str  = "ares-pregame/pregame/v1/matches/";
+    const PREGAME_URI_PREFIX: &str  = "ares-pregame/pregame/v1/matches/";
+    const MATCH_DETAILS_URI_PREFIX: &str = "ares-match-details/match-details/v1/matches";
 
     while let Some(Ok(msg)) = socket.next().await {
         let tungstenite::Message::Text(txt) = msg else { continue };
@@ -74,10 +75,11 @@ pub async fn run_session(port: u16, basic_auth: String, output: &mut Sender<Mess
 
         let Some(payload) = frame.get(2) else { continue };
 
-        let matches_topic = payload["uri"].as_str().is_some_and(|uri| uri.contains(URI_PREFIX));
+        let matches_topic = payload["uri"].as_str().is_some_and(
+            |uri| uri.contains(PREGAME_URI_PREFIX) || uri.contains(MATCH_DETAILS_URI_PREFIX)
+        );
 
         if !matches_topic {
-            // if payload["service"].as_str()
             continue;
         }
 

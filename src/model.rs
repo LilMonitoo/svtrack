@@ -21,13 +21,14 @@ pub struct Tokens {
 #[serde(rename_all = "camelCase")]
 pub struct MessagingEvent {
     pub data: MessageData,
-    // pub event_type: String,
+    pub event_type: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageData {
     pub resource: String,
+    pub service: String,
 }
 
 // pregame structs

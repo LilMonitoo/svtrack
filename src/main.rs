@@ -3,11 +3,11 @@ mod websocket;
 mod readfile;
 mod model;
 
-use std::{collections::HashMap};
+use std::{collections::HashMap, time::Duration};
 
 use base64::engine::{general_purpose, Engine};
 use readfile::{read_lockfile, read_shooter_log};
-use iced::{ContentFit, Element, Length, Subscription, Task, color, widget::{Image ,Row, column, image, row, text}};
+use iced::{ContentFit, Element, Font, Length, Subscription, Task, color, font, widget::{Image, Row, column, image, row, text}};
 use serde::de::DeserializeOwned;
 
 use crate::model::*;
@@ -40,6 +40,7 @@ struct Svtrack {
     entitlement_token: String,
     version: String,
     // match info (glz)
+    match_completed: bool,
     pregame_match_id: Option<String>,
     last_event: Option<MessageData>,
     is_ranked: bool,
@@ -117,6 +118,7 @@ impl Svtrack {
                 auth_token: String::new(),
                 entitlement_token: String::new(),
                 version,
+                match_completed: true,
                 pregame_match_id: None,
                 last_event: None,
                 is_ranked: false,
@@ -156,19 +158,31 @@ impl Svtrack {
                 let mut subject_ids = Vec::new();
                 if is_ally {
                     for player in &self.ally_players {
-                        if !player.player_identity.incognito {
-                            subject_ids.push(player.subject.clone());
+                        if !self.match_completed {
+                            if !player.player_identity.incognito {
+                                subject_ids.push(player.subject.clone());
+                            }
+                        } else {
+                            if player.player_identity.incognito {
+                                subject_ids.push(player.subject.clone());
+                            }
                         }
                     }
                 } else {
                     for player in &self.enemy_players {
-                        if !player.player_identity.incognito {
-                            subject_ids.push(player.subject.clone());
+                        if !self.match_completed {
+                            if !player.player_identity.incognito {
+                                subject_ids.push(player.subject.clone());
+                            }
+                        } else {
+                            if player.player_identity.incognito {
+                                subject_ids.push(player.subject.clone());
+                            }
                         }
                     }
                 }
 
-                Task::perform(resolve_names(self.shard.clone(), subject_ids, 
+                Task::perform(resolve_names(self.match_completed, self.shard.clone(), subject_ids, 
                         self.auth_token.clone(), self.entitlement_token.clone(), self.version.clone()), 
                     if is_ally { Message::ResolveAllyDone } else { Message:: ResolveEnemyDone })
             }
@@ -241,7 +255,7 @@ impl Svtrack {
                 }
             }
             if self.ally_info.is_empty() {
-                ally_names_task = Task::perform(resolve_names(self.shard.clone(), subject_ids, self.auth_token.clone(), self.entitlement_token.clone(), 
+                ally_names_task = Task::perform(resolve_names(self.match_completed, self.shard.clone(), subject_ids, self.auth_token.clone(), self.entitlement_token.clone(), 
                         self.version.clone()), Message::ResolveAllyDone);
                 tasks.push(ally_names_task);
             } else {
@@ -269,7 +283,7 @@ impl Svtrack {
                 }
             }
             if self.enemy_info.is_empty() {
-                enemy_names_task = Task::perform(resolve_names(self.shard.clone(), subject_ids, self.auth_token.clone(), self.entitlement_token.clone(), 
+                enemy_names_task = Task::perform(resolve_names(self.match_completed, self.shard.clone(), subject_ids, self.auth_token.clone(), self.entitlement_token.clone(), 
                         self.version.clone()), Message::ResolveEnemyDone);
                 tasks.push(enemy_names_task);
             } else {
@@ -283,54 +297,78 @@ impl Svtrack {
 
     fn resolve_ally(&mut self, names: Vec<PlayerNameEntry>) -> Task<Message> {
         for name in &names {
-            self.ally_info.insert(name.subject.clone(), (name.game_name.clone(), name.tag_line.clone(), "".to_string(),
-            0, Vec::new()));
-        }
-        let mut tasks = Vec::new();
-        for player in &self.ally_players {
-            if !self.ally_info.contains_key(&player.subject) {
-                self.ally_info.insert(player.subject.clone(), ("".to_string(), "".to_string(), player.character_id.clone(),
+            if !self.match_completed {
+                self.ally_info.insert(name.subject.clone(), (name.game_name.clone(), name.tag_line.clone(), "".to_string(),
                 0, Vec::new()));
-            }
-            if self.is_ranked {
-                let comp_up_path = format!("/mmr/v1/players/{}/competitiveupdates", player.subject);
-                let rr_task = Task::perform(rr_history(self.shard.clone(), comp_up_path, self.auth_token.clone(), self.entitlement_token.clone(), 
-                        self.version.clone()), Message::ResolveAllyPlayerRRHistoryDone);
-                tasks.push(rr_task);
-
-                let player_mmr_path = format!("/mmr/v1/players/{}", player.subject);
-                let player_mmr_task = Task::perform(get_player_mmr(self.shard.clone(), player_mmr_path, self.auth_token.clone(), 
-                        self.entitlement_token.clone(), self.version.clone()), Message::ResolveAllyPeakRankDone);
-                tasks.push(player_mmr_task);
+            } else {
+                if let Some(ally) = self.ally_info.get_mut(&name.subject) {
+                    ally.0 = name.game_name.clone();
+                    ally.1 = name.tag_line.clone();
+                }
             }
         }
-        Task::batch(tasks)
+
+        if !self.match_completed {
+            let mut tasks = Vec::new();
+            for player in &self.ally_players {
+                if !self.ally_info.contains_key(&player.subject) {
+                    self.ally_info.insert(player.subject.clone(), ("".to_string(), "".to_string(), player.character_id.clone(),
+                    0, Vec::new()));
+                }
+                if self.is_ranked {
+                    let comp_up_path = format!("/mmr/v1/players/{}/competitiveupdates", player.subject);
+                    let rr_task = Task::perform(rr_history(self.shard.clone(), comp_up_path, self.auth_token.clone(), self.entitlement_token.clone(), 
+                            self.version.clone()), Message::ResolveAllyPlayerRRHistoryDone);
+                    tasks.push(rr_task);
+
+                    let player_mmr_path = format!("/mmr/v1/players/{}", player.subject);
+                    let player_mmr_task = Task::perform(get_player_mmr(self.shard.clone(), player_mmr_path, self.auth_token.clone(), 
+                            self.entitlement_token.clone(), self.version.clone()), Message::ResolveAllyPeakRankDone);
+                    tasks.push(player_mmr_task);
+                }
+            }
+            Task::batch(tasks)
+        } else {
+            Task::none()
+        }
     }
 
     fn resolve_enemy(&mut self, names: Vec<PlayerNameEntry>) -> Task<Message> {
         for name in &names {
-            self.enemy_info.insert(name.subject.clone(), (name.game_name.clone(), name.tag_line.clone(), "".to_string(),
-            0, Vec::new()));
-        }
-        let mut tasks = Vec::new();
-        for player in &self.enemy_players {
-            if !self.enemy_info.contains_key(&player.subject) {
-                self.enemy_info.insert(player.subject.clone(), ("".to_string(), "".to_string(), player.character_id.clone(),
+            if !self.match_completed {
+                self.enemy_info.insert(name.subject.clone(), (name.game_name.clone(), name.tag_line.clone(), "".to_string(),
                 0, Vec::new()));
-            }
-            if self.is_ranked {
-                let comp_up_path = format!("/mmr/v1/players/{}/competitiveupdates", player.subject);
-                let rr_task = Task::perform(rr_history(self.shard.clone(), comp_up_path, self.auth_token.clone(), self.entitlement_token.clone(), 
-                        self.version.clone()), Message::ResolveEnemyPlayerRRHistoryDone);
-                tasks.push(rr_task);
-
-                let player_mmr_path = format!("/mmr/v1/players/{}", player.subject);
-                let player_mmr_task = Task::perform(get_player_mmr(self.shard.clone(), player_mmr_path, self.auth_token.clone(), 
-                        self.entitlement_token.clone(), self.version.clone()), Message::ResolveEnemyPeakRankDone);
-                tasks.push(player_mmr_task);
+            } else {
+                if let Some(enemy) = self.enemy_info.get_mut(&name.subject) {
+                    enemy.0 = name.game_name.clone();
+                    enemy.1 = name.tag_line.clone();
+                }
             }
         }
-        Task::batch(tasks)
+
+        if !self.match_completed {
+            let mut tasks = Vec::new();
+            for player in &self.enemy_players {
+                if !self.enemy_info.contains_key(&player.subject) {
+                    self.enemy_info.insert(player.subject.clone(), ("".to_string(), "".to_string(), player.character_id.clone(),
+                    0, Vec::new()));
+                }
+                if self.is_ranked {
+                    let comp_up_path = format!("/mmr/v1/players/{}/competitiveupdates", player.subject);
+                    let rr_task = Task::perform(rr_history(self.shard.clone(), comp_up_path, self.auth_token.clone(), self.entitlement_token.clone(), 
+                            self.version.clone()), Message::ResolveEnemyPlayerRRHistoryDone);
+                    tasks.push(rr_task);
+
+                    let player_mmr_path = format!("/mmr/v1/players/{}", player.subject);
+                    let player_mmr_task = Task::perform(get_player_mmr(self.shard.clone(), player_mmr_path, self.auth_token.clone(), 
+                            self.entitlement_token.clone(), self.version.clone()), Message::ResolveEnemyPeakRankDone);
+                    tasks.push(player_mmr_task);
+                }
+            }
+            Task::batch(tasks)
+        } else {
+            Task::none()
+        }
     }
 
     fn resolve_ally_player_history(&mut self, json: CompUpdatesResponse) -> Task<Message> {
@@ -433,16 +471,65 @@ impl Svtrack {
                 self.retry_pending()
             }
             Message::WsEvent(event) => {
+                if event.data.service.contains("match-details") {
+                    self.match_completed = true;
+                    self.last_event = Some(event.data);
+
+                    let mut ally_ids = Vec::new();
+                    let mut enemy_ids = Vec::new();
+                    for player in &self.ally_players {
+                        if player.player_identity.incognito {
+                            ally_ids.push(player.subject.clone());
+                        }
+                    }
+                    for player in &self.enemy_players {
+                        if player.player_identity.incognito {
+                            enemy_ids.push(player.subject.clone());
+                        }
+                    }
+
+                    let mut tasks: Vec<Task<Message>> = Vec::new();
+                    if !ally_ids.is_empty() {
+                        let ally_task = Task::perform(resolve_names(self.match_completed, self.shard.clone(), ally_ids, 
+                                self.auth_token.clone(), self.entitlement_token.clone(), self.version.clone()), 
+                            Message::ResolveAllyDone);
+                        tasks.push(ally_task);
+                    }
+
+                    if !enemy_ids.is_empty() {
+                        let enemy_task = Task::perform(resolve_names(self.match_completed, self.shard.clone(), enemy_ids, 
+                                self.auth_token.clone(), self.entitlement_token.clone(), self.version.clone()), 
+                            Message::ResolveEnemyDone);
+                        tasks.push(enemy_task);
+                    }
+
+                    return Task::batch(tasks)
+                }
                 if let Some(match_id) = event.data.resource.rsplit('/').next() {
                     self.pregame_match_id = Some(match_id.to_string());
                 }
-                self.last_event = Some(event.data);
                 if let Some(id) = &self.pregame_match_id {
                     println!("Match ID found: {}", id);
+                    let mut last_id = String::new();
+                    if let Some(last_event) = &self.last_event {
+                        if let Some(p_id) = last_event.resource.rsplit('/').next() {
+                            last_id = p_id.to_string();
+                        }
+                    }
+                    // clears team data if previous pregame was completed or dodged
+                    if self.match_completed || !id.contains(&last_id) {
+                        self.ally_players.clear();
+                        self.enemy_players.clear();
+                        self.ally_info.clear();
+                        self.enemy_info.clear();
+                        self.match_completed = false;
+                    }
+                    self.last_event = Some(event.data);
                     let path = format!("/pregame/v1/matches/{}", id);
                     Task::perform(pregame_json(self.region.clone(), self.shard.clone(), path, self.auth_token.clone(), self.entitlement_token.clone(), self.version.clone()), 
                         Message::PregameDone)
                 } else {
+                    self.last_event = Some(event.data);
                     Task::none()
                 }
             }
@@ -625,11 +712,11 @@ impl Svtrack {
 
                 for rr_match in &ally.4 {
                     if rr_match.ranked_rating_earned > 0 {
-                        rr_history_row = rr_history_row.push(text("W").color(color!(0x14ad66)));
+                        rr_history_row = rr_history_row.push(text("W").size(12).color(color!(0x14ad66)));
                     } else if rr_match.ranked_rating_earned < 0 {
-                        rr_history_row = rr_history_row.push(text("L").color(color!(0xd8323f)));
+                        rr_history_row = rr_history_row.push(text("L").size(12).color(color!(0xd8323f)));
                     } else {
-                        rr_history_row = rr_history_row.push(text("D").color(color!(0x8d8d8d)));
+                        rr_history_row = rr_history_row.push(text("D").size(12).color(color!(0x8d8d8d)));
                     }
                 }
                 
@@ -638,10 +725,14 @@ impl Svtrack {
                 } else if !ally_player.player_identity.incognito {
                     full_name = format!("{}#{}", ally.0, ally.1);
                 } else {
-                    if self.agents_map.contains_key(&ally_player.character_id) {
-                        full_name = format!("{} 󰈉 ", agent_name);
+                    if !self.match_completed {
+                        if self.agents_map.contains_key(&ally_player.character_id) {
+                            full_name = format!("{} 󰈉 ", agent_name);
+                        } else {
+                            full_name = format!("Player {} 󰈉 ", count);
+                        }
                     } else {
-                        full_name = format!("Player {} 󰈉 ", count);
+                        full_name = format!("{}#{}", ally.0, ally.1);
                     }
                 }
 
@@ -733,7 +824,11 @@ impl Svtrack {
 
                 if let Some(agent) = self.agents_map.get(&enemy_player.character_id) {
                     if enemy_player.player_identity.incognito {
-                        full_name = format!("{} 󰈉 ", agent.0);
+                        if !self.match_completed {
+                            full_name = format!("{} 󰈉 ", agent.0);
+                        } else {
+                            full_name = format!("{}#{}", enemy.0, enemy.1);
+                        }
                     } else {
                         full_name = format!("{}#{}", enemy.0, enemy.1);
                     }
@@ -772,11 +867,17 @@ impl Svtrack {
                 .then(|| "lockfile is present and valid"),
             (self.lockfile == false)
                 .then(|| "lockfile not detected nor valid"),
-            text!("Welcome, {}#{}", self.player_name, self.player_tag),
-            text("Match Details Below".to_string()),
-            text("Your Team".to_string()),
+            (self.lockfile == true)
+                .then(|| text!("Welcome, {}#{}", self.player_name, self.player_tag)),
+            (self.lockfile == false)
+                .then(|| text("Waiting for Riot Client to open...")),
+            text("Match Details Below".to_string()).font(Font {
+                weight: font::Weight::Bold,
+                ..Font::DEFAULT
+            }),
+            text("Your Team".to_string()).color(color!(0x5772bf)),
             ally_row,
-            text("Enemy Team".to_string()),
+            text("Enemy Team".to_string()).color(color!(0xb95747)),
             enemy_row,
         ]
         .width(Length::Fill)
@@ -839,12 +940,16 @@ pub async fn pregame_json(
 }
 
 pub async fn resolve_names(
+    match_completed: bool,
     shard: String, 
     body: Vec<String>, 
     auth_token: String, 
     entitlement_token: String, 
     version: String
 ) -> Result<(u16, Vec<PlayerNameEntry>), String> {
+    if match_completed {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
     let (status, json) = https::pd_put(&shard, "/name-service/v2/players", body, &auth_token, &entitlement_token, &version).await
         .map_err(|e| e.to_string())?;
 
