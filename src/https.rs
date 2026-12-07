@@ -9,7 +9,7 @@ pub fn is_auth_error(status: u16) -> bool {
 }
 
 // local connection method
-pub async fn local_get(port: u16, basic_auth: &str, path: &str) -> Result<serde_json::Value, Error> {
+pub async fn local_get(port: u16, basic_auth: &str, path: &str) -> Result<ApiResponse, Error> {
     let url = format!("https://127.0.0.1:{}{}", port, path);
 
     let mut headers = reqwest::header::HeaderMap::new();
@@ -19,10 +19,11 @@ pub async fn local_get(port: u16, basic_auth: &str, path: &str) -> Result<serde_
 
     let res = client.get(url).headers(headers).send().await?;
     println!("Status: {}", res.status());
+    let status = res.status().as_u16();
 
     let json: serde_json::Value = res.json().await?;
 
-    Ok(json)
+    Ok((status, json))
 }
 
 // remote connection methods

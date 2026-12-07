@@ -67,14 +67,21 @@ pub struct PregamePlayerIdentity {
     pub hide_account_level: bool,
 }
 
+// party data structs (GLZ server)
+// #[derive(Deserialize, Debug, Clone, Default)]
+// #[serde(rename_all = "PascalCase")]
+// pub struct PartyData {
+//     pub subject: String,
+//     #[serde(rename = "CurrentPartyID")]
+//     pub current_party_id: String,
+// }
+
 // player name struct (pd name service)
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "PascalCase")]
 pub struct PlayerNameEntry {
     pub subject: String,
-    #[serde(rename = "GameName")]
     pub game_name: String,
-    #[serde(rename = "TagLine")]
     pub tag_line: String,
 }
 
@@ -151,4 +158,18 @@ pub struct QueueSkillsType {
 pub struct SeasonalInfo {
     #[serde(rename = "SeasonalInfoBySeasonID")]
     pub seasonal_info_by_season_id: serde_json::Value, //must be like this cuz they made it stupid
+}
+
+// match details
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchDetailsResponse {
+    pub players: Vec<MatchDetailsPlayers>,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchDetailsPlayers {
+    pub subject: String,
+    pub party_id: String,
 }
