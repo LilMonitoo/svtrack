@@ -1,4 +1,4 @@
-pub fn read_lockfile() -> Result<(u16, String), String> {
+pub fn read_lockfile() -> Result<(u32, String), String> {
     let local_appdata = std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA not found".to_string())?;
     let lockfile_path = format!("{}\\Riot Games\\Riot Client\\Config\\lockfile", local_appdata);
     let info = std::fs::read_to_string(&lockfile_path).map_err(|_| "Could not read lockfile.".to_string())?;
@@ -6,7 +6,7 @@ pub fn read_lockfile() -> Result<(u16, String), String> {
     let split: Vec<&str> = info.trim().split(':').collect();
 
     // let pid: u32 = split[1].parse().map_err(|_| "Invalid PID".to_string())?;
-    let port: u16 = split[2].parse().map_err(|_| "Invalid Port".to_string())?;
+    let port: u32 = split[2].parse().map_err(|_| "Invalid Port".to_string())?;
     let password = split[3].to_string();
 
     Ok((port, password))

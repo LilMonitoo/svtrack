@@ -29,7 +29,7 @@ struct Svtrack {
     agents_map: HashMap<String, (String, Option<String>)>, // k=uuid, v=(displayName, displayIconURL)
     rank_map: HashMap<u64, (String, Option<String>)>, // k=uuid, v=(tier_name, displayIconURL)
     icon_cache: HashMap<String, image::Handle>, // k=displayIconURL, v = image handle
-    port: u16,
+    port: u32,
     password: String,
     player_name: String,
     player_tag: String,
@@ -46,11 +46,11 @@ struct Svtrack {
     last_event: Option<MessageData>,
     is_ranked: bool,
     ally_players: Vec<PregamePlayer>,
-    // k=puuid, v=(name, tag, agent uuid, peak_rank, rr_history, party_id)
-    ally_info: HashMap<String, (String, String, String, u64, Vec<CompMatches>, String)>, 
+    // k=puuid, v=(name, tag, agent uuid, peak_rank, current_rr, party_id, win/loss record)
+    ally_info: HashMap<String, (String, String, String, u64, u16, String, Vec<i8>)>, 
     enemy_players: Vec<PregamePlayer>,
-    // // k=puuid, v=(name, tag, agent uuid, peak_rank, rr_history, party_id)
-    enemy_info: HashMap<String, (String, String, String, u64, Vec<CompMatches>, String)>, 
+    // // k=puuid, v=(name, tag, agent uuid, peak_rank, current_rr, party_id, win/loss record)
+    enemy_info: HashMap<String, (String, String, String, u64, u16, String, Vec<i8>)>, 
     party_map: HashMap<String, u8>,
 }
 
@@ -62,16 +62,18 @@ pub enum Message {
     SetPlayer(Result<(u16, MainPlayerData), String>),
     SetToken(Result<(u16, Tokens), String>),
     WsEvent(MessagingEvent),
-    LockfileFound(u16, String),
+    LockfileFound(u32, String),
     ClientLost,
     PregameDone(Result<(u16, PregameData), String>),
     ResolveAllyDone(Result<(u16, Vec<PlayerNameEntry>), String>),
     ResolveEnemyDone(Result<(u16, Vec<PlayerNameEntry>), String>),
     ResolveAllyPlayerRRHistoryDone(Result<(u16, CompUpdatesResponse, String), String>),
     ResolveEnemyPlayerRRHistoryDone(Result<(u16, CompUpdatesResponse, String), String>),
+    ResolveAllyPlayerWinLossDone(Result<(u16, MatchDetailsResponse, String), String>, String, bool, usize),
+    ResolveEnemyPlayerWinLossDone(Result<(u16, MatchDetailsResponse, String), String>, String, bool, usize),
     ResolveAllyPeakRankDone(Result<(u16, PlayerMMRResponse, String), String>),
     ResolveEnemyPeakRankDone(Result<(u16, PlayerMMRResponse, String), String>),
-    MatchDetailsDone(Result<(u16, MatchDetailsResponse), String>),
+    MatchDetailsDone(Result<(u16, MatchDetailsResponse, String), String>),
     OpenTracker(String),
     OpenTrackerDone(Result<(), String>),
 }
@@ -80,6 +82,7 @@ enum Pending {
     Pregame(String),
     Names(bool), // true = ally, false = enemy
     History(String, bool), // true = ally, false = enemy
+    WinLoss(String, String, bool, usize),
     Peak(String, bool), // true = ally, false = enemy
     MatchDetails(String),
 }
@@ -194,26 +197,21 @@ impl Svtrack {
                     if is_ally { Message::ResolveAllyDone } else { Message:: ResolveEnemyDone })
             }
             Some(Pending::History(puuid, is_ally)) => {
-                if is_ally {
-                    Task::perform(rr_history(self.shard.clone(), puuid, self.auth_token.clone(), 
-                            self.entitlement_token.clone(), self.version.clone()), 
-                        Message::ResolveAllyPlayerRRHistoryDone)
-                } else {
-                    Task::perform(rr_history(self.shard.clone(), puuid, self.auth_token.clone(), 
-                            self.entitlement_token.clone(), self.version.clone()), 
-                        Message::ResolveEnemyPlayerRRHistoryDone)
-                }
+                Task::perform(rr_history(self.shard.clone(), puuid, self.auth_token.clone(), 
+                        self.entitlement_token.clone(), self.version.clone()), 
+                    if is_ally { Message::ResolveAllyPlayerRRHistoryDone } else { Message::ResolveEnemyPlayerRRHistoryDone })
+            }
+            Some(Pending::WinLoss(puuid, match_id, is_ally, index)) => {
+                Task::perform(get_match_details(self.shard.clone(), match_id, self.auth_token.clone(), 
+                        self.entitlement_token.clone(), self.version.clone()), move |result| {
+                    if is_ally { Message::ResolveAllyPlayerWinLossDone(result, puuid, true, index) }
+                    else { Message::ResolveEnemyPlayerWinLossDone(result, puuid, false, index) }
+                })
             }
             Some(Pending::Peak(puuid, is_ally)) => {
-                if is_ally {
-                    Task::perform(get_player_mmr(self.shard.clone(), puuid, self.auth_token.clone(), 
-                            self.entitlement_token.clone(), self.version.clone()), 
-                        Message::ResolveAllyPeakRankDone)
-                } else {
-                    Task::perform(get_player_mmr(self.shard.clone(), puuid, self.auth_token.clone(), 
-                            self.entitlement_token.clone(), self.version.clone()), 
-                        Message::ResolveEnemyPeakRankDone)
-                }
+                Task::perform(get_player_mmr(self.shard.clone(), puuid, self.auth_token.clone(), 
+                        self.entitlement_token.clone(), self.version.clone()), 
+                    if is_ally { Message::ResolveAllyPeakRankDone } else { Message::ResolveEnemyPeakRankDone })
             }
             Some(Pending::MatchDetails(id)) => {
                 Task::perform(get_match_details(self.shard.clone(), id, self.auth_token.clone(), 
@@ -293,7 +291,7 @@ impl Svtrack {
         for name in &names {
             if !self.match_completed {
                 self.ally_info.insert(name.subject.clone(), (name.game_name.clone(), name.tag_line.clone(), "".to_string(),
-                0, Vec::new(), "".to_string()));
+                0, 0, "".to_string(), vec![0, 0, 0, 0, 0]));
             } else {
                 if let Some(ally) = self.ally_info.get_mut(&name.subject) {
                     ally.0 = name.game_name.clone();
@@ -307,13 +305,15 @@ impl Svtrack {
             for player in &self.ally_players {
                 if !self.ally_info.contains_key(&player.subject) {
                     self.ally_info.insert(player.subject.clone(), ("".to_string(), "".to_string(), player.character_id.clone(),
-                    0, Vec::new(), "".to_string()));
+                    0, 0, "".to_string(), vec![0, 0, 0, 0, 0]));
                 }
                 if self.is_ranked {
+                    // get current rr
                     let rr_task = Task::perform(rr_history(self.shard.clone(), player.subject.clone(), self.auth_token.clone(), self.entitlement_token.clone(), 
                             self.version.clone()), Message::ResolveAllyPlayerRRHistoryDone);
                     tasks.push(rr_task);
 
+                    // get peak rank
                     let player_mmr_task = Task::perform(get_player_mmr(self.shard.clone(), player.subject.clone(), self.auth_token.clone(), 
                             self.entitlement_token.clone(), self.version.clone()), Message::ResolveAllyPeakRankDone);
                     tasks.push(player_mmr_task);
@@ -329,7 +329,7 @@ impl Svtrack {
         for name in &names {
             if !self.match_completed {
                 self.enemy_info.insert(name.subject.clone(), (name.game_name.clone(), name.tag_line.clone(), "".to_string(),
-                0, Vec::new(), "".to_string()));
+                0, 0, "".to_string(), vec![0, 0, 0, 0, 0]));
             } else {
                 if let Some(enemy) = self.enemy_info.get_mut(&name.subject) {
                     enemy.0 = name.game_name.clone();
@@ -343,7 +343,7 @@ impl Svtrack {
             for player in &self.enemy_players {
                 if !self.enemy_info.contains_key(&player.subject) {
                     self.enemy_info.insert(player.subject.clone(), ("".to_string(), "".to_string(), player.character_id.clone(),
-                    0, Vec::new(), "".to_string()));
+                    0, 0, "".to_string(), vec![0, 0, 0, 0, 0]));
                 }
                 if self.is_ranked {
                     let rr_task = Task::perform(rr_history(self.shard.clone(), player.subject.clone(), self.auth_token.clone(), self.entitlement_token.clone(), 
@@ -371,9 +371,23 @@ impl Svtrack {
         }
         if let Some(ally) = self.ally_info.get_mut(&json.subject) {
 
-            ally.4 = json.matches;
+            ally.4 = json.matches[0].ranked_rating_after_update;
         }
-        i_task
+
+        let mut tasks = Vec::new();
+        tasks.push(i_task);
+        let mut index = 0;
+        for comp_match in &json.matches {
+            let puuid = json.subject.clone();
+            let win_loss_task = Task::perform(get_match_details(self.shard.clone(), comp_match.match_id.clone(), 
+                        self.auth_token.clone(), self.entitlement_token.clone(), self.version.clone()), move |result| {
+                Message::ResolveAllyPlayerWinLossDone(result, puuid, true, index)
+            });
+            tasks.push(win_loss_task);
+            index += 1;
+        }
+
+        Task::batch(tasks)
     }
 
     fn resolve_enemy_player_history(&mut self, json: CompUpdatesResponse) -> Task<Message> {
@@ -385,9 +399,23 @@ impl Svtrack {
         }
         if let Some(enemy) = self.enemy_info.get_mut(&json.subject) {
 
-            enemy.4 = json.matches;
+            enemy.4 = json.matches[0].ranked_rating_after_update;
         }
-        i_task
+
+        let mut tasks = Vec::new();
+        tasks.push(i_task);
+        let mut index = 0;
+        for comp_match in &json.matches {
+            let puuid = json.subject.clone();
+            let win_loss_task = Task::perform(get_match_details(self.shard.clone(), comp_match.match_id.clone(), 
+                        self.auth_token.clone(), self.entitlement_token.clone(), self.version.clone()), move |result| {
+                Message::ResolveEnemyPlayerWinLossDone(result, puuid, false, index)
+            });
+            tasks.push(win_loss_task);
+            index += 1;
+        }
+
+        Task::batch(tasks)
     }
 
     fn resolve_ally_peak(&mut self, json: PlayerMMRResponse) -> Task<Message> {
@@ -434,31 +462,68 @@ impl Svtrack {
         Task::none()
     }
 
-    fn resolve_match_details(&mut self, json: MatchDetailsResponse) -> Task<Message> {
-        //party ids
-        let mut party_ids = Vec::new();
-        for player in &json.players {
-            party_ids.push(player.party_id.clone());
-            if let Some(ally) = self.ally_info.get_mut(&player.subject) {
-                ally.5 = player.party_id.clone();
-            }
-            
-            if let Some(enemy) = self.enemy_info.get_mut(&player.subject) {
-                enemy.5 = player.party_id.clone();
-            }
-        }
-        let index_length = party_ids.len() - 1;
-        'outer: for i in 0..index_length {
-            if self.party_map.contains_key(&party_ids[i]) {
-                 continue;
-            }
-            for j in i+1..=index_length {
-                if self.party_map.contains_key(&party_ids[j]) {
-                    continue;
+    fn resolve_match_details(&mut self, json: MatchDetailsResponse, puuid: String, is_ally: bool, index: usize) -> Task<Message> {
+        if !self.match_completed {
+            // resolve win/loss
+            let mut team_id = String::new();
+            for player in &json.players {
+                if player.subject.contains(&puuid) {
+                    team_id = player.team_id.clone();
+                    break;
                 }
-                if party_ids[i] == party_ids[j] {
-                    self.party_map.insert(party_ids[i].clone(), i as u8);
-                    continue 'outer;
+            }
+
+            let mut won_team = String::new();
+            for team in &json.teams {
+                if team.won {
+                    won_team = team.team_id.clone();
+                    break;
+                }
+            }
+
+            let record: i8 = if won_team.is_empty() {
+                return Task::none();
+            } else if won_team.contains(&team_id) {
+                1
+            } else {
+                -1
+            };
+            
+            if is_ally {
+                if let Some(ally) = self.ally_info.get_mut(&puuid) {
+                    ally.6[index] = record;
+                }
+            } else {
+                if let Some(enemy) = self.enemy_info.get_mut(&puuid) {
+                    enemy.6[index] = record;
+                }
+            }
+        } else {
+            //party ids
+            let mut party_ids = Vec::new();
+            for player in &json.players {
+                party_ids.push(player.party_id.clone());
+                if let Some(ally) = self.ally_info.get_mut(&player.subject) {
+                    ally.5 = player.party_id.clone();
+                }
+                
+                if let Some(enemy) = self.enemy_info.get_mut(&player.subject) {
+                    enemy.5 = player.party_id.clone();
+                }
+            }
+            let index_length = party_ids.len() - 1;
+            'outer: for i in 0..index_length {
+                if self.party_map.contains_key(&party_ids[i]) {
+                     continue;
+                }
+                for j in i+1..=index_length {
+                    if self.party_map.contains_key(&party_ids[j]) {
+                        continue;
+                    }
+                    if party_ids[i] == party_ids[j] {
+                        self.party_map.insert(party_ids[i].clone(), i as u8);
+                        continue 'outer;
+                    }
                 }
             }
         }
@@ -667,6 +732,30 @@ impl Svtrack {
                     Task::none()
                 }
             }
+            Message::ResolveAllyPlayerWinLossDone(result, puuid, is_ally, index) => match result {
+                Ok((status, json, match_id)) => {
+                    if https::is_auth_error(status) {
+                        return self.refresh_and_retry(Pending::WinLoss(puuid, match_id, is_ally, index));
+                    }
+                    self.resolve_match_details(json, puuid, is_ally, index)
+                }
+                Err(e) => {
+                    println!("Win/Loss error occured: {}", e);
+                    Task::none()
+                }
+            }
+            Message::ResolveEnemyPlayerWinLossDone(result, puuid, is_ally, index) => match result {
+                Ok((status, json, match_id)) => {
+                    if https::is_auth_error(status) {
+                        return self.refresh_and_retry(Pending::WinLoss(puuid, match_id, is_ally, index));
+                    }
+                    self.resolve_match_details(json, puuid, is_ally, index)
+                }
+                Err(e) => {
+                    println!("Win/Loss error occured: {}", e);
+                    Task::none()
+                }
+            }
             Message::ResolveAllyPeakRankDone(result) => match result {
                 Ok((status, json, puuid)) => {
                     if https::is_auth_error(status) {
@@ -692,12 +781,11 @@ impl Svtrack {
                 }
             }
             Message::MatchDetailsDone(result) => match result {
-                Ok((status, json)) => {
+                Ok((status, json, match_id)) => {
                     if https::is_auth_error(status) {
-                        let id = self.pregame_match_id.clone().unwrap_or_default();
-                        return self.refresh_and_retry(Pending::MatchDetails(id));
+                        return self.refresh_and_retry(Pending::MatchDetails(match_id));
                     }
-                    self.resolve_match_details(json)
+                    self.resolve_match_details(json, String::new(), false, 0)
                 }
                 Err(e) => {
                     println!("Match Details error: {}", e);
@@ -718,6 +806,10 @@ impl Svtrack {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        const GREEN: iced::Color = color!(0x14ad66);
+        const RED: iced::Color = color!(0xd8323f);
+        const GREY: iced::Color = color!(0x8d8d8d);
+
         let top_bar: Row<'_, Message> = row![
             text("svTrack").size(30).width(Length::Fill),
         ].width(Length::Fill).height(50).padding(5).spacing(10);
@@ -764,12 +856,7 @@ impl Svtrack {
                     }
                 }
 
-                if ally.4.is_empty() {
-                    rank_row = rank_row.push(text!("{} {} RR | ", rank_name, 0).size(12));
-                } else {
-                    rank_row = rank_row.push(text!("{} {} RR | ", rank_name, ally.4[0].ranked_rating_after_update).size(12));
-                }
-                
+                rank_row = rank_row.push(text!("{} {} RR | ", rank_name, ally.4).size(12));
 
                 if let Some(peak) = self.rank_map.get(&ally.3) {
                     peak_rank = peak.0.clone();
@@ -788,13 +875,14 @@ impl Svtrack {
                 }
                 rank_row = rank_row.push(text(peak_rank.clone()).size(12));
 
-                for rr_match in &ally.4 {
-                    if rr_match.ranked_rating_earned > 0 {
-                        rr_history_row = rr_history_row.push(text("W").size(12).color(color!(0x14ad66)));
-                    } else if rr_match.ranked_rating_earned < 0 {
-                        rr_history_row = rr_history_row.push(text("L").size(12).color(color!(0xd8323f)));
+                for record in &ally.6 {
+                    let dub: i8 = 0;
+                    if record > &dub {
+                        rr_history_row = rr_history_row.push(text("W").size(12).color(GREEN));
+                    } else if record < &dub {
+                        rr_history_row = rr_history_row.push(text("L").size(12).color(RED));
                     } else {
-                        rr_history_row = rr_history_row.push(text("D").size(12).color(color!(0x8d8d8d)));
+                        rr_history_row = rr_history_row.push(text("D").size(12).color(GREY));
                     }
                 }
                 
@@ -883,11 +971,7 @@ impl Svtrack {
                     }
                 }
 
-                if enemy.4.is_empty() {
-                    rank_row = rank_row.push(text!("{} {} RR | ", rank_name, 0).size(12));
-                } else {
-                    rank_row = rank_row.push(text!("{} {} RR | ", rank_name, enemy.4[0].ranked_rating_after_update).size(12));
-                }
+                rank_row = rank_row.push(text!("{} {} RR | ", rank_name, enemy.4).size(12));
 
                 if let Some(peak) = self.rank_map.get(&enemy.3) {
                     peak_rank = peak.0.clone();
@@ -906,13 +990,14 @@ impl Svtrack {
                 }
                 rank_row = rank_row.push(text(peak_rank.clone()).size(12));
 
-                for rr_match in &enemy.4 {
-                    if rr_match.ranked_rating_earned > 0 {
-                        rr_history_row = rr_history_row.push(text("W").size(12).color(color!(0x14ad66)));
-                    } else if rr_match.ranked_rating_earned < 0 {
-                        rr_history_row = rr_history_row.push(text("L").size(12).color(color!(0xd8323f)));
+                for record in &enemy.6 {
+                    let dub: i8 = 0;
+                    if record > &dub {
+                        rr_history_row = rr_history_row.push(text("W").size(12).color(GREEN));
+                    } else if record < &dub {
+                        rr_history_row = rr_history_row.push(text("L").size(12).color(RED));
                     } else {
-                        rr_history_row = rr_history_row.push(text("D").size(12).color(color!(0x8d8d8d)));
+                        rr_history_row = rr_history_row.push(text("D").size(12).color(GREY));
                     }
                 }
 
@@ -1015,7 +1100,7 @@ pub fn decode<T: DeserializeOwned + Default>(json: serde_json::Value) -> T {
 }
 
 // local
-pub async fn main_player_json(port: u16, basic_auth: String, is_retry: bool) -> Result<(u16, MainPlayerData), String> {
+pub async fn main_player_json(port: u32, basic_auth: String, is_retry: bool) -> Result<(u16, MainPlayerData), String> {
     if is_retry {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -1025,7 +1110,7 @@ pub async fn main_player_json(port: u16, basic_auth: String, is_retry: bool) -> 
     Ok((status, decode(json)))
 }
 
-pub async fn token_json(port: u16, basic_auth: String) -> Result<(u16, Tokens), String> {
+pub async fn token_json(port: u32, basic_auth: String) -> Result<(u16, Tokens), String> {
     let (status, json) = https::local_get(port, &basic_auth, "/entitlements/v1/token").await
         .map_err(|e| e.to_string())?;
 
@@ -1118,7 +1203,7 @@ pub async fn get_match_details(
     auth_token: String,
     entitlement_token: String,
     version: String
-) -> Result<(u16, MatchDetailsResponse), String> {
+) -> Result<(u16, MatchDetailsResponse, String), String> {
     tokio::time::sleep(Duration::from_secs(3)).await;
     
     let querystring = Vec::new();
@@ -1127,7 +1212,7 @@ pub async fn get_match_details(
     let (status, json) = https::pd_get(&shard, &match_path, querystring, &auth_token, &entitlement_token, &version).await
         .map_err(|e| e.to_string())?;
 
-    Ok((status, decode(json)))
+    Ok((status, decode(json), match_id))
 }
 
 // valorant-api agents 

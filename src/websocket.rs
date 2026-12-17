@@ -39,7 +39,7 @@ pub async fn connect(mut output: Sender<Message>) {
     }
 }
 
-pub async fn run_session(port: u16, basic_auth: String, output: &mut Sender<Message>) {
+pub async fn run_session(port: u32, basic_auth: String, output: &mut Sender<Message>) {
     let Ok(connector) = native_tls::TlsConnector::builder().danger_accept_invalid_certs(true).build()
         else { return };
 

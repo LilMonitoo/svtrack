@@ -9,7 +9,7 @@ pub fn is_auth_error(status: u16) -> bool {
 }
 
 // local connection method
-pub async fn local_get(port: u16, basic_auth: &str, path: &str) -> Result<ApiResponse, Error> {
+pub async fn local_get(port: u32, basic_auth: &str, path: &str) -> Result<ApiResponse, Error> {
     let url = format!("https://127.0.0.1:{}{}", port, path);
 
     let mut headers = reqwest::header::HeaderMap::new();

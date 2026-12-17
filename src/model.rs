@@ -133,6 +133,8 @@ pub struct CompUpdatesResponse {
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "PascalCase")]
 pub struct CompMatches {
+    #[serde(rename = "MatchID")]
+    pub match_id: String,
     pub tier_after_update: u64,
     pub ranked_rating_after_update: u16,
     pub ranked_rating_earned: i16,
@@ -165,11 +167,21 @@ pub struct SeasonalInfo {
 #[serde(rename_all = "camelCase")]
 pub struct MatchDetailsResponse {
     pub players: Vec<MatchDetailsPlayers>,
+    pub teams: Vec<MatchDetailsTeams>,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchDetailsPlayers {
     pub subject: String,
+    pub team_id: String,
     pub party_id: String,
 }
+
+#[derive(Deserialize, Debug, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchDetailsTeams {
+    pub team_id: String,
+    pub won: bool,
+}
+
