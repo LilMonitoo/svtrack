@@ -3,12 +3,16 @@ mod websocket;
 mod readfile;
 mod model;
 mod link;
+mod settings;
 
 use std::{collections::HashMap, time::Duration};
 
 use base64::engine::{general_purpose, Engine};
 use readfile::{read_lockfile, read_shooter_log};
-use iced::{ContentFit, Element, Font, Length, Subscription, Task, color, font, widget::{Image, Row, column, image, row, text}};
+use settings::{Settings, TrackerPref, TeamLayoutPref};
+use iced::{Background, Color, ContentFit, Element, Font, Length, Subscription, Task, color, font,
+    alignment::{Horizontal, Vertical}, 
+    widget::{Container, Image, Row, button, column, container, image, row, rule, scrollable, text}};
 use serde::de::DeserializeOwned;
 
 use crate::model::*;
@@ -16,13 +20,14 @@ use crate::model::*;
 fn main() -> iced::Result {
     iced::application(Svtrack::boot, Svtrack::update, Svtrack::view)
         .title(Svtrack::title)
-        .theme(iced::Theme::CatppuccinMocha)
+        .theme(Svtrack::theme) 
         .centered()
         .subscription(Svtrack::subscription)
         .run()
 }
 
 struct Svtrack {
+    screen: Screen,
     lockfile: bool,
     pending: Option<Pending>,
     // local
@@ -52,6 +57,7 @@ struct Svtrack {
     // // k=puuid, v=(name, tag, agent uuid, peak_rank, current_rr, party_id, win/loss record)
     enemy_info: HashMap<String, (String, String, String, u64, u16, String, Vec<i8>)>, 
     party_map: HashMap<String, u8>,
+    settings: Settings,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +82,9 @@ pub enum Message {
     MatchDetailsDone(Result<(u16, MatchDetailsResponse, String), String>),
     OpenTracker(String),
     OpenTrackerDone(Result<(), String>),
+    Settings(settings::Message),
+    OpenSettings,
+    ReturnMainScreen,
 }
 
 enum Pending {
@@ -112,6 +121,7 @@ impl Svtrack {
 
         (
             Svtrack {
+                screen: Screen::default(),
                 lockfile,
                 pending: None,
                 agents_map: HashMap::new(),
@@ -136,6 +146,7 @@ impl Svtrack {
                 enemy_players: Vec::new(),
                 enemy_info: HashMap::new(),
                 party_map: HashMap::new(),
+                settings: Settings::load(),
             },
             Task::batch(tasks),
         )
@@ -148,7 +159,11 @@ impl Svtrack {
     }
 
     fn title(&self) -> String {
-        "svTrack".to_string()
+        String::from(self.screen.title())
+    }
+
+    fn theme(&self) -> Option<iced::Theme> {
+        self.settings.theme()
     }
 
     fn refresh_and_retry(&mut self, pending: Pending) -> Task<Message> {
@@ -232,14 +247,12 @@ impl Svtrack {
             // resolve ally names
             let mut subject_ids = Vec::new();
             for player in &ally_team.players {
-                if !self.ally_info.is_empty() {
-                    if let Some(value) = self.ally_info.get_mut(&player.subject) {
-                        value.2 = player.character_id.clone();
-                    }
-                    if let Some(agent) = self.agents_map.get(&player.character_id) {
-                        if let Some(icon_task) = icon_task(&agent.1, &self.icon_cache) {
-                            tasks.push(icon_task);
-                        }
+                if let Some(value) = self.ally_info.get_mut(&player.subject) {
+                    value.2 = player.character_id.clone();
+                }
+                if let Some(agent) = self.agents_map.get(&player.character_id) {
+                    if let Some(icon_task) = icon_task(&agent.1, &self.icon_cache) {
+                        tasks.push(icon_task);
                     }
                 }
                 if !player.player_identity.incognito {
@@ -258,6 +271,7 @@ impl Svtrack {
 
         let mut enemy_names_task = Task::none();
         if let Some(enemy_team) = pregamedata.enemy_team {
+            // resolve enemy names
             let mut subject_ids = Vec::new();
             for player in &enemy_team.players {
                 if let Some(agent) = self.agents_map.get(&player.character_id) {
@@ -802,21 +816,58 @@ impl Svtrack {
                 }
                 Task::none()
             }
+            Message::Settings(message) => {
+                self.settings.update(message);
+                Task::none()
+            }
+            Message::OpenSettings => {
+                self.screen = Screen::Settings;
+                Task::none()
+            }
+            Message::ReturnMainScreen => {
+                self.screen = Screen::Main;
+                self.settings.saved_popup = None;
+                Task::none()
+            }
         }
     }
 
     fn view(&self) -> Element<'_, Message> {
-        const GREEN: iced::Color = color!(0x14ad66);
-        const RED: iced::Color = color!(0xd8323f);
-        const GREY: iced::Color = color!(0x8d8d8d);
-
         let top_bar: Row<'_, Message> = row![
-            text("svTrack").size(30).width(Length::Fill),
-        ].width(Length::Fill).height(50).padding(5).spacing(10);
+            text("svTrack").size(34).width(Length::Fill),
+            (self.screen == Screen::Main)
+                .then(|| button("Settings").on_press(Message::OpenSettings)),
+            (self.screen == Screen::Settings)
+                .then(|| button("Back").on_press(Message::ReturnMainScreen))
+        ].width(Length::Fill).height(50).align_y(Vertical::Center).padding(5).spacing(10);
+
+        let content: Element<'_, Message> = match self.screen {
+            Screen::Main => self.main_screen(),
+            Screen::Settings => {
+                let settings_view: Element<'_, settings::Message> = self.settings.view();
+                settings_view.map(Message::Settings)
+            }
+        };
+
+        column![
+            top_bar,
+            rule::horizontal(4),
+            content,
+        ]
+        .into()
+    }
+
+    fn main_screen(&self) -> Element<'_, Message> {
+        const BLUE_TEAM: Color = color!(0x5772bf);
+        const RED_TEAM: Color = color!(0xb95747);
+        const GREEN_WIN: Color = color!(0x14ad66);
+        const RED_LOSS: Color = color!(0xd8323f);
+        const GREY: Color = color!(0x8d8d8d);
 
         let mut count = 1;
 
-        let mut ally_row = iced::widget::row::Row::new().spacing(15).padding(5);
+        let mut ally_row = iced::widget::row::Row::new().height(Length::Fixed(200.0)).align_y(Vertical::Center).spacing(15).padding(5);
+        let mut ally_column = iced::widget::Column::new().spacing(10).padding(5);
 
         for ally_player in &self.ally_players {
             let mut in_party = false;
@@ -826,7 +877,8 @@ impl Svtrack {
             let mut peak_rank = String::new();
             let mut agent_icon: Image<image::Handle> = image(concat!(env!("CARGO_MANIFEST_DIR"), "/images/question-mark-96.png")).width(50);
 
-            let mut rank_row = iced::widget::row::Row::new().spacing(3);
+            let mut current_rank_row = iced::widget::row::Row::new().spacing(3).align_y(Vertical::Center);
+            let mut peak_rank_row = iced::widget::row::Row::new().spacing(3).align_y(Vertical::Center);
             let mut rr_history_row = iced::widget::row::Row::new().spacing(5);
             
             let mut name_el: Element<'_, Message> = text("").into();
@@ -851,12 +903,13 @@ impl Svtrack {
                     if let Some(url) = rank.1.clone() {
                         if let Some(handle) = self.icon_cache.get(&url) {
                             let rank_image = image(handle.clone()).width(25).content_fit(ContentFit::Contain);
-                            rank_row = rank_row.push(rank_image);
+                            current_rank_row = current_rank_row.push(text("Current: ").size(12));
+                            current_rank_row = current_rank_row.push(rank_image);
                         }
                     }
                 }
 
-                rank_row = rank_row.push(text!("{} {} RR | ", rank_name, ally.4).size(12));
+                current_rank_row = current_rank_row.push(text!("{} {} RR", rank_name, ally.4).size(12));
 
                 if let Some(peak) = self.rank_map.get(&ally.3) {
                     peak_rank = peak.0.clone();
@@ -868,19 +921,19 @@ impl Svtrack {
                     if let Some(url) = peak.1.clone() {
                         if let Some(handle) = self.icon_cache.get(&url) {
                             let peak_image = image(handle.clone()).width(25).content_fit(ContentFit::Contain);
-                            rank_row = rank_row.push(text("Peak: ").size(12));
-                            rank_row = rank_row.push(peak_image);
+                            peak_rank_row = peak_rank_row.push(text("Peak: ").size(12));
+                            peak_rank_row = peak_rank_row.push(peak_image);
                         }
                     }
                 }
-                rank_row = rank_row.push(text(peak_rank.clone()).size(12));
+                peak_rank_row = peak_rank_row.push(text(peak_rank.clone()).size(12));
 
                 for record in &ally.6 {
                     let dub: i8 = 0;
                     if record > &dub {
-                        rr_history_row = rr_history_row.push(text("W").size(12).color(GREEN));
+                        rr_history_row = rr_history_row.push(text("W").size(12).color(GREEN_WIN));
                     } else if record < &dub {
-                        rr_history_row = rr_history_row.push(text("L").size(12).color(RED));
+                        rr_history_row = rr_history_row.push(text("L").size(12).color(RED_LOSS));
                     } else {
                         rr_history_row = rr_history_row.push(text("D").size(12).color(GREY));
                     }
@@ -889,20 +942,37 @@ impl Svtrack {
                 if ally_player.subject == self.puuid {
                     name_el = link::link(
                         format!("{}#{} - You", self.player_name.clone(), self.player_tag.clone()), 
-                        Message::OpenTracker(link::vtl_url(&self.puuid))
+                        Message::OpenTracker(
+                            match self.settings.tracker_pref {
+                                TrackerPref::VtlLol => link::vtl_url(&self.puuid),
+                                TrackerPref::TrackerGG => link::trackergg_url(&self.player_name, &self.player_tag),
+                            }
+                        )
                         );
                 } else if !ally_player.player_identity.incognito {
                     if !ally.0.is_empty() && !ally.1.is_empty() {
                         name_el = link::link(
                             format!("{}#{}", ally.0, ally.1), 
-                            Message::OpenTracker(link::vtl_url(&ally_player.subject))
+                            Message::OpenTracker(
+                                match self.settings.tracker_pref {
+                                    TrackerPref::VtlLol => link::vtl_url(&ally_player.subject),
+                                    TrackerPref::TrackerGG => link::trackergg_url(&ally.0, &ally.1),
+                                }
+                            )
                             );
                     }
                 } else if self.match_completed {
-                    name_el = link::link(
-                        format!("{}#{}", ally.0, ally.1), 
-                        Message::OpenTracker(link::vtl_url(&ally_player.subject))
-                        );
+                    if !ally.0.is_empty() && !ally.1.is_empty() {
+                        name_el = link::link(
+                            format!("{}#{}", ally.0, ally.1), 
+                            Message::OpenTracker(
+                                match self.settings.tracker_pref {
+                                    TrackerPref::VtlLol => link::vtl_url(&ally_player.subject),
+                                    TrackerPref::TrackerGG => link::trackergg_url(&ally.0, &ally.1),
+                                }
+                            )
+                            );
+                    }
                 } else if self.agents_map.contains_key(&ally_player.character_id) {
                     name_el = text(format!("{} 󰈉 ", agent_name)).into();
                 } else {
@@ -916,46 +986,95 @@ impl Svtrack {
             }
 
             let lvl = if ally_player.player_identity.hide_account_level {
-                " Lvl 󰈉".to_string()
+                " Lvl 󰈉 ".to_string()
             } else {
                 format!(" Lvl {}", ally_player.player_identity.account_level)
             };
 
-            let agent_show = format!("Agent: {}", agent_name);
-            ally_row = ally_row.push(column![
+            let agent_column = column![
                 agent_icon,
                 (in_party).then(|| text(player_party))
-            ].spacing(5));
-            ally_row = ally_row.push(column![
-                row![name_el, text(lvl)],
-                (self.is_ranked)
-                .then(|| rank_row),
-                (self.is_ranked)
-                .then(|| rr_history_row),
-                (ally_player.player_identity.incognito == false)
-                .then(|| text(agent_show.clone()).size(12))
-            ].spacing(5));
+            ].spacing(5);
+
+            let player_name_row = row![name_el, text(lvl)];
+
+            match self.settings.layout_pref {
+                TeamLayoutPref::Horizontal => {
+                    ally_row = ally_row.push(agent_column);
+                    ally_row = ally_row.push(column![
+                        scrollable(player_name_row).direction(
+                            scrollable::Direction::Horizontal(
+                                scrollable::Scrollbar::hidden(),
+                            )
+                        ),
+                        (ally_player.player_identity.incognito == false)
+                        .then(|| text(agent_name).size(12)),
+                        (self.is_ranked)
+                        .then(|| current_rank_row),
+                        (self.is_ranked)
+                        .then(|| peak_rank_row),
+                        (self.is_ranked)
+                        .then(|| rr_history_row),
+                    ].width(Length::Fixed(220.0)));
+                    if count != 5 {
+                        ally_row = ally_row.push(rule::vertical(1));
+                    }
+                }
+                TeamLayoutPref::Vertical => {
+                    ally_column = ally_column.push(row![
+                        agent_column,
+                        column![
+                            player_name_row,
+                            (ally_player.player_identity.incognito == false)
+                            .then(|| text(agent_name).size(12))
+                        ].width(Length::Fixed(300.0)),
+                        (self.is_ranked)
+                        .then(|| current_rank_row),
+                        (self.is_ranked)
+                        .then(|| peak_rank_row),
+                        (self.is_ranked)
+                        .then(|| rr_history_row),
+                    ].spacing(5).align_y(Vertical::Center));
+                    if count != 5 {
+                        ally_column = ally_column.push(rule::horizontal(1));
+                    }
+                }
+            }
 
             count += 1;
         }
 
-        let mut enemy_row = iced::widget::row::Row::new().spacing(15).padding(5);
+        let mut enemy_row = iced::widget::row::Row::new().height(Length::Fixed(200.0)).align_y(Vertical::Center).spacing(15).padding(5);
+        let mut enemy_column = iced::widget::Column::new().spacing(15).padding(5);
+
+        count = 1;
 
         for enemy_player in &self.enemy_players {
             let mut in_party = false;
             let mut player_party = String::new();
-            let mut agent_show = String::new();
+            let mut agent_name = String::new();
             let mut rank_name = String::new();
             let mut peak_rank = String::new();
             let mut agent_icon: Image<image::Handle> = image(concat!(env!("CARGO_MANIFEST_DIR"), "/images/question-mark-96.png")).width(50);
 
-            let mut rank_row = iced::widget::row::Row::new().spacing(3);
+            let mut current_rank_row = iced::widget::row::Row::new().spacing(3).align_y(Vertical::Center);
+            let mut peak_rank_row = iced::widget::row::Row::new().spacing(3).align_y(Vertical::Center);
 
             let mut rr_history_row = iced::widget::row::Row::new().spacing(5);
 
             let mut name_el: Element<'_, Message> = text("").into();
 
             if let Some(enemy) = self.enemy_info.get(&enemy_player.subject) {
+                if let Some(agent) = self.agents_map.get(&enemy_player.character_id) {
+                    agent_name = agent.0.clone();
+
+                    if let Some(url) = agent.1.clone() {
+                        if let Some(handle) = self.icon_cache.get(&url) {
+                            agent_icon = image(handle.clone()).width(50).content_fit(ContentFit::Contain);
+                        }
+                    }
+                }
+
                 if let Some(rank) = self.rank_map.get(&enemy_player.competitive_tier) {
                     rank_name = rank.0.clone();
 
@@ -966,12 +1085,13 @@ impl Svtrack {
                     if let Some(url) = rank.1.clone() {
                         if let Some(handle) = self.icon_cache.get(&url) {
                             let rank_image = image(handle.clone()).width(25).content_fit(ContentFit::Contain);
-                            rank_row = rank_row.push(rank_image);
+                            current_rank_row = current_rank_row.push(text("Current: ").size(12));
+                            current_rank_row = current_rank_row.push(rank_image);
                         }
                     }
                 }
 
-                rank_row = rank_row.push(text!("{} {} RR | ", rank_name, enemy.4).size(12));
+                current_rank_row = current_rank_row.push(text!("{} {} RR", rank_name, enemy.4).size(12));
 
                 if let Some(peak) = self.rank_map.get(&enemy.3) {
                     peak_rank = peak.0.clone();
@@ -983,51 +1103,54 @@ impl Svtrack {
                     if let Some(url) = peak.1.clone() {
                         if let Some(handle) = self.icon_cache.get(&url) {
                             let peak_image = image(handle.clone()).width(25).content_fit(ContentFit::Contain);
-                            rank_row = rank_row.push(text("Peak: ").size(12));
-                            rank_row = rank_row.push(peak_image);
+                            peak_rank_row = peak_rank_row.push(text("Peak: ").size(12));
+                            peak_rank_row = peak_rank_row.push(peak_image);
                         }
                     }
                 }
-                rank_row = rank_row.push(text(peak_rank.clone()).size(12));
+                peak_rank_row = peak_rank_row.push(text(peak_rank.clone()).size(12));
 
                 for record in &enemy.6 {
                     let dub: i8 = 0;
                     if record > &dub {
-                        rr_history_row = rr_history_row.push(text("W").size(12).color(GREEN));
+                        rr_history_row = rr_history_row.push(text("W").size(12).color(GREEN_WIN));
                     } else if record < &dub {
-                        rr_history_row = rr_history_row.push(text("L").size(12).color(RED));
+                        rr_history_row = rr_history_row.push(text("L").size(12).color(RED_LOSS));
                     } else {
                         rr_history_row = rr_history_row.push(text("D").size(12).color(GREY));
                     }
                 }
 
-                if let Some(agent) = self.agents_map.get(&enemy_player.character_id) {
-                    if !enemy_player.player_identity.incognito {
-                        if !enemy.0.is_empty() && !enemy.1.is_empty() {
-                            name_el = link::link(
-                                format!("{}#{}", enemy.0, enemy.1), 
-                                Message::OpenTracker(link::vtl_url(&enemy_player.subject))
-                            );
-                        }
-                    } else if self.match_completed {
-                            name_el = link::link(
-                                format!("{}#{}", enemy.0, enemy.1), 
-                                Message::OpenTracker(link::vtl_url(&enemy_player.subject))
-                            );
-                    } else if self.agents_map.contains_key(&enemy_player.character_id) {
-                        name_el = text(format!("{} 󰈉 ", agent.0)).into();
-                    } else {
-                        name_el = text(format!("Player {} 󰈉 ", count)).into();
+                if !enemy_player.player_identity.incognito {
+                    if !enemy.0.is_empty() && !enemy.1.is_empty() {
+                        name_el = link::link(
+                            format!("{}#{}", enemy.0, enemy.1), 
+                            Message::OpenTracker(
+                                match self.settings.tracker_pref {
+                                    TrackerPref::VtlLol => link::vtl_url(&enemy_player.subject),
+                                    TrackerPref::TrackerGG => link::trackergg_url(&enemy.0, &enemy.1),
+                                }
+                            )
+                        );
                     }
-
-                    if let Some(url) = agent.1.clone() {
-                        if let Some(handle) = self.icon_cache.get(&url) {
-                            agent_icon = image(handle.clone()).width(50).content_fit(ContentFit::Contain);
-                        }
+                } else if self.match_completed {
+                    if !enemy.0.is_empty() && !enemy.1.is_empty() {
+                        name_el = link::link(
+                            format!("{}#{}", enemy.0, enemy.1), 
+                            Message::OpenTracker(
+                                match self.settings.tracker_pref {
+                                    TrackerPref::VtlLol => link::vtl_url(&enemy_player.subject),
+                                    TrackerPref::TrackerGG => link::trackergg_url(&enemy.0, &enemy.1),
+                                }
+                            )
+                        );
                     }
-
-                    agent_show = format!("Agent: {}", agent.0);
+                } else if self.agents_map.contains_key(&enemy_player.character_id) {
+                    name_el = text(format!("{} 󰈉 ", agent_name)).into();
+                } else {
+                    name_el = text(format!("Player {} 󰈉 ", count)).into();
                 }
+
 
                 if let Some(party_num) = self.party_map.get(&enemy.5) {
                     in_party = true;
@@ -1036,40 +1159,104 @@ impl Svtrack {
             }
 
             let lvl = if enemy_player.player_identity.hide_account_level {
-                " Lvl 󰈉".to_string()
+                " Lvl 󰈉 ".to_string()
             } else {
                 format!(" Lvl {}", enemy_player.player_identity.account_level)
             };
 
-            enemy_row = enemy_row.push(column![
+            let agent_column = column![
                 agent_icon,
                 (in_party).then(|| text(player_party))
-            ].spacing(5));
-            enemy_row = enemy_row.push(column![
-                row![name_el, text(lvl)],
-                (self.is_ranked)
-                .then(|| rank_row),
-                (self.is_ranked)
-                .then(|| rr_history_row),
-                (enemy_player.player_identity.incognito == false)
-                .then(|| text(agent_show.clone()).size(12))
-            ].spacing(5));
+            ].spacing(5);
+
+            let player_name_row = row![name_el, text(lvl)];
+
+            match self.settings.layout_pref {
+                TeamLayoutPref::Horizontal => {
+                    enemy_row = enemy_row.push(agent_column);
+                    enemy_row = enemy_row.push(column![
+                        scrollable(player_name_row).direction(scrollable::Direction::Horizontal(
+                                scrollable::Scrollbar::hidden(),
+                        )),
+                        (enemy_player.player_identity.incognito == false)
+                        .then(|| text(agent_name).size(12)),
+                        (self.is_ranked)
+                        .then(|| current_rank_row),
+                        (self.is_ranked)
+                        .then(|| peak_rank_row),
+                        (self.is_ranked)
+                        .then(|| rr_history_row),
+                    ].width(Length::Fixed(220.0)));
+                    if count != 5 {
+                        enemy_row = enemy_row.push(rule::vertical(1));
+                    }
+                }
+                TeamLayoutPref::Vertical => {
+                    enemy_column = enemy_column.push(row![
+                        agent_column,
+                        column![
+                            player_name_row,
+                            (enemy_player.player_identity.incognito == false)
+                            .then(|| text(agent_name).size(12))
+                        ].width(Length::Fixed(300.0)),
+                        (self.is_ranked)
+                        .then(|| current_rank_row),
+                        (self.is_ranked)
+                        .then(|| peak_rank_row),
+                        (self.is_ranked)
+                        .then(|| rr_history_row),
+                    ].spacing(5).align_y(Vertical::Center));
+                    if count != 5 {
+                        enemy_column = enemy_column.push(rule::horizontal(1));
+                    }
+                }
+            }
+            count += 1;
         }
 
+        let ally_element: Element<'_, Message> = match self.settings.layout_pref {
+            TeamLayoutPref::Horizontal => {
+                let ally_row_scrollable = scrollable(ally_row).horizontal();
+                ally_row_scrollable.into()
+            }
+            TeamLayoutPref::Vertical => ally_column.into(),
+        };
+
+        let enemy_element: Element<'_, Message> = match self.settings.layout_pref {
+            TeamLayoutPref::Horizontal => {
+                let enemy_row_scrollable = scrollable(enemy_row).horizontal();
+                enemy_row_scrollable.into()
+            }
+            TeamLayoutPref::Vertical => enemy_column.into(),
+        };
+
         column![
-            top_bar,
             (self.lockfile == true)
                 .then(|| text!("Welcome, {}#{}", self.player_name, self.player_tag)),
             (self.lockfile == false)
                 .then(|| text("Waiting for Riot Client to open...")),
-            text("Match Details Below".to_string()).font(Font {
+            text("Match Details Below").font(Font {
                 weight: font::Weight::Bold,
                 ..Font::DEFAULT
             }),
-            text("Your Team".to_string()).color(color!(0x5772bf)),
-            ally_row,
-            text("Enemy Team".to_string()).color(color!(0xb95747)),
-            enemy_row,
+            scrollable(column![
+                Container::new("Your Team")
+                    .align_x(Horizontal::Center)
+                    .width(Length::Fill)
+                    .style(|_| 
+                        container::background(Background::Color(BLUE_TEAM))),
+                Container::new(ally_element)
+                    .height(Length::Shrink)
+                    .style(container::bordered_box),
+                Container::new("Enemy Team")
+                    .align_x(Horizontal::Center)
+                    .width(Length::Fill)
+                    .style(|_| 
+                        container::background(Background::Color(RED_TEAM))),
+                Container::new(enemy_element)
+                    .height(Length::Shrink)
+                    .style(container::bordered_box),
+            ].spacing(20))
         ]
         .width(Length::Fill)
         .spacing(20)
@@ -1078,14 +1265,30 @@ impl Svtrack {
     }
 }
 
-pub fn icon_task(url: &Option<String>, cache: &HashMap<String, image::Handle>) -> Option<Task<Message>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Screen {
+    #[default]
+    Main,
+    Settings,
+}
+
+impl Screen {
+    pub fn title(self) -> &'static str {
+        match self {
+            Screen::Main => "svTrack",
+            Screen::Settings => "svTrack - Settings",
+        }
+    }
+}
+
+fn icon_task(url: &Option<String>, cache: &HashMap<String, image::Handle>) -> Option<Task<Message>> {
     let url = url.as_ref()?;
     if cache.contains_key(url) { return None; }
     let url = url.clone();
     Some(Task::perform(load_image(url), |(u, b)| Message::ImageLoaded(u, b),))
 }
 
-pub fn basic_encode(password: &str) -> String {
+fn basic_encode(password: &str) -> String {
     let mut riot_pass = "riot:".to_string();
     riot_pass.push_str(password);
     let b64 = general_purpose::STANDARD.encode(&riot_pass);
@@ -1095,12 +1298,12 @@ pub fn basic_encode(password: &str) -> String {
     basic_auth
 }
 
-pub fn decode<T: DeserializeOwned + Default>(json: serde_json::Value) -> T {
+fn decode<T: DeserializeOwned + Default>(json: serde_json::Value) -> T {
     serde_json::from_value(json).unwrap_or_default()
 }
 
 // local
-pub async fn main_player_json(port: u32, basic_auth: String, is_retry: bool) -> Result<(u16, MainPlayerData), String> {
+async fn main_player_json(port: u32, basic_auth: String, is_retry: bool) -> Result<(u16, MainPlayerData), String> {
     if is_retry {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -1110,7 +1313,7 @@ pub async fn main_player_json(port: u32, basic_auth: String, is_retry: bool) -> 
     Ok((status, decode(json)))
 }
 
-pub async fn token_json(port: u32, basic_auth: String) -> Result<(u16, Tokens), String> {
+async fn token_json(port: u32, basic_auth: String) -> Result<(u16, Tokens), String> {
     let (status, json) = https::local_get(port, &basic_auth, "/entitlements/v1/token").await
         .map_err(|e| e.to_string())?;
 
@@ -1118,7 +1321,7 @@ pub async fn token_json(port: u32, basic_auth: String) -> Result<(u16, Tokens), 
 }
 
 // remote 
-pub async fn pregame_json(
+async fn pregame_json(
     region: String, 
     shard: String, 
     path: String, 
@@ -1147,7 +1350,7 @@ pub async fn pregame_json(
 //     Ok((status, decode(json), puuid))
 // }
 
-pub async fn resolve_names(
+async fn resolve_names(
     match_completed: bool,
     shard: String, 
     body: Vec<String>, 
@@ -1164,7 +1367,7 @@ pub async fn resolve_names(
     Ok((status, decode(json)))
 }
 
-pub async fn rr_history(
+async fn rr_history(
     shard: String, 
     puuid: String,
     auth_token: String, 
@@ -1180,7 +1383,7 @@ pub async fn rr_history(
     Ok((status, decode(json), puuid))
 }
 
-pub async fn get_player_mmr(
+async fn get_player_mmr(
     shard: String, 
     puuid: String, 
     auth_token: String, 
@@ -1197,7 +1400,7 @@ pub async fn get_player_mmr(
 }
 
 // after match ends 
-pub async fn get_match_details(
+async fn get_match_details(
     shard: String,
     match_id: String,
     auth_token: String,
@@ -1216,7 +1419,7 @@ pub async fn get_match_details(
 }
 
 // valorant-api agents 
-pub async fn get_agents(path: String) -> AgentsResponse {
+async fn get_agents(path: String) -> AgentsResponse {
     let json = https::val_api_get(&path).await.unwrap_or_default();
     let data: AgentsResponse = serde_json::from_value(json).unwrap_or_default();
 
@@ -1224,14 +1427,14 @@ pub async fn get_agents(path: String) -> AgentsResponse {
 }
 
 //valorant-api ranks 
-pub async fn get_ranks(path: String) -> RankData {
+async fn get_ranks(path: String) -> RankData {
     let json = https::val_api_get(&path).await.unwrap_or_default();
     let data: RanksResponse = serde_json::from_value(json).unwrap_or_default();
 
     data.data
 }
 
-pub async fn load_image(url: String) -> (String, image::Handle) {
+async fn load_image(url: String) -> (String, image::Handle) {
     let image = https::fetch_image(&url).await.unwrap_or_default();
     let image_handle = image::Handle::from_bytes(image);
 
