@@ -10,7 +10,7 @@ use std::{collections::HashMap, time::Duration};
 use base64::engine::{general_purpose, Engine};
 use readfile::{read_lockfile, read_shooter_log};
 use settings::{Settings, TrackerPref, TeamLayoutPref};
-use iced::{Background, Color, ContentFit, Element, Font, Length, Subscription, Task, color, font,
+use iced::{Background, Color, ContentFit, Element, Font, Length, Subscription, Task, color, font, window,
     alignment::{Horizontal, Vertical}, 
     widget::{Container, Image, Row, button, column, container, image, row, rule, scrollable, text}};
 use serde::de::DeserializeOwned;
@@ -18,7 +18,15 @@ use serde::de::DeserializeOwned;
 use crate::model::*;
 
 fn main() -> iced::Result {
+    let logo: Option<window::Icon> = window::icon::from_file_data(include_bytes!(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/images/svtrack_logo.png")
+    ), None).ok();
+    
     iced::application(Svtrack::boot, Svtrack::update, Svtrack::view)
+        .window(window::Settings {
+            icon: logo,
+            ..Default::default()
+        })
         .title(Svtrack::title)
         .theme(Svtrack::theme) 
         .centered()
